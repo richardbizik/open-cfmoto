@@ -37,6 +37,12 @@
         >
 
         <Button
+            android:id="@+id/btn_crop"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Crop" />
+
+        <Button
             android:id="@+id/btn_share_log"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

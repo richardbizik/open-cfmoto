@@ -248,6 +248,51 @@ Android Auto is asked for portrait 720×1280, letterboxed into the 800×944 canv
 can flash/brick the dash. Owner-authorized **read-only LIST** recon is fine; **never upload.** Not used
 for projection.
 
+### 7.5 Input (touch + handlebar) — NOT forwarded to projected content (video-only dash)
+The CFDL26 is a touch panel with a handlebar joystick, and its CLIENT_INFO advertises
+`supportScreenTouch`, `supportMirrorOverlayTouch`, `supportDownloadScreenEvt`, `supportHID`, plus it
+declares `touchMode=1` in `REQ_CONFIG_CAPTURE`. Despite all that, **it forwards NO input to the
+projected stream.** Confirmed exhaustively (2026-07-13):
+
+| test | result |
+|------|--------|
+| dash **touch** → OpenCfMoto (×3 sessions, tapping while Waze streamed) | **zero** frames on any socket (10922/10921/10920) |
+| dash touch → **official CFMoto app** | touch did not drive projected content either |
+| handlebar **joystick** → OpenCfMoto | **zero** frames — and the frame-pull briefly **pauses** when pressed → the joystick drives the dash's OWN menu, not the projection |
+| echoing input caps (`supportMirrorOverlayTouch/DownloadScreenEvt/HID`) in our CLIENT_INFO reply | no effect |
+
+Only the periodic notify beacons ever arrive (`0x10600` timestamp ~every 2 s, empty `0x10750`/`0x10430`).
+**Conclusion: projection on the CFDL26 is video-only.** Input is a property of the head unit, not a gap
+in our code — the reference (official) app behaves identically.
+
+**Why (from the native RV SDK):** `assets/pxc_rv.zip` in the official app ships `librvserver.so`
+(unstripped). Ghidra decompilation shows EasyConn touch is gated behind an **overlay/mirror session**
+the phone must actively start (`PXC_A2R::handleStartOverlay`, `PXC_R2A::sendMirrorStart`,
+`hasOverlay()`, `handlePauseTouch/ResumeTouch`); the touch payload is a ~10-byte
+`CarbitECSDK::ECPAppScreenEvent`. But `supportMirrorOverlayTouch` is a narrow phone-drawn **overlay
+widget** (e.g. a nav card region), NOT full projected-app control — and neither app uses it. NB the RV
+binary is a **different product line**: its command IDs are the `0x1000x1` namespace
+(StartOverlay=0x100031, StopOverlay=0x100041, PauseTouch=0x100051, ResumeTouch=0x100061), not the CAR
+path's `0x30020/0x30040/0x40020`, so it proves the *concept* but isn't authoritative for this dash. The
+CAR-path phone code lives in `com.cfmoto.cfmotointernational`, which is **Ijiami-packed** (not statically
+decompilable), and a no-root PCAPdroid capture of the official app **can't see the projection channels**
+(the app binds them to the Wi-Fi-Direct network, bypassing the VPN — only the `:10930` probe is caught).
+So no cheap route to the CAR-path input protocol exists, and every observation says input isn't exposed
+anyway. A full touch-injection path (bike `SCREEN_TOUCH` → un-letterbox → AAP `Input.InputReport`) was
+built, tested against the bike, and — once input was confirmed unavailable — **removed** to keep the
+codebase honest (see git history if it's ever worth resurrecting for a future dash/firmware). The dash's
+declared `touchMode=1` / `capScreenMode` in `REQ_CONFIG_CAPTURE` (§7.3) is a red herring: it advertises
+the mode but never streams events.
+
+**Last experiment (also removed):** decompiling `librvserver.so`'s `PXC_A2R::handleCmd` (@0x712d4) showed
+the phone→head-unit "A2R" commands that gate touch — `0x40030` resume-touch (`setTouchKeyStatus true`),
+`0x40020` pause-touch, `0x40010` screen-event — and that the unit streams `0x30040` back once mirror is
+up. We proactively pushed `0x40030` / `0x40020` / `0x30020` (MIRROR_START) as empty frames on the
+CAR_CTRL socket after video started. The CFDL26 **ignored all three** — no reply, no error, no new
+channel, no `0x30040`; video kept streaming. So even the exact enable commands don't unlock touch on the
+CAR path. Note the RV `0x1000x1` opcodes seen elsewhere are the unit's *internal* RAP-bridge namespace,
+not the phone protocol; the phone protocol matches our PXC constants (A2R `0x400xx`, R2A `0x300xx`).
+
 ## 8. When you hit an unknown
 
 Everything above is confirmed ground truth except the parts explicitly flagged as inferred (see §4).

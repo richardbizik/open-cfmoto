@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity() {
             BikeWifi.leave(this, ::log)
         }
 
+        findViewById<Button>(R.id.btn_crop).setOnClickListener { showCropDialog() }
+
         findViewById<Button>(R.id.btn_share_log).setOnClickListener { shareLog() }
 
         findViewById<Button>(R.id.btn_clear).setOnClickListener {
@@ -198,6 +200,48 @@ class MainActivity : AppCompatActivity() {
         }
 
         log("Ready. tap Start and wait for the QR code scanner to show up.")
+    }
+
+    /**
+     * Crop settings: top/bottom trim % for the Android Auto → dash video. The dash is touchless, so
+     * the AA app-bar/status chrome is dead space; trimming it lets the map fill more of the screen.
+     * Applies LIVE to a running session (via [AaVideoBridge.pipeline]) and persists for next time.
+     */
+    private fun showCropDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_crop, null)
+        val topSeek = view.findViewById<android.widget.SeekBar>(R.id.crop_top_seek)
+        val botSeek = view.findViewById<android.widget.SeekBar>(R.id.crop_bottom_seek)
+        val topLabel = view.findViewById<TextView>(R.id.crop_top_label)
+        val botLabel = view.findViewById<TextView>(R.id.crop_bottom_label)
+
+        // Seed from saved override, else the active profile's default crop.
+        val def = BikeProfileHolder.active.aaVideo
+        topSeek.progress = CropPrefs.displayTopPct(this, def.cropTop).coerceIn(0, CropPrefs.MAX_PCT)
+        botSeek.progress = CropPrefs.displayBottomPct(this, def.cropBottom).coerceIn(0, CropPrefs.MAX_PCT)
+        topLabel.text = "Top crop: ${topSeek.progress}%"
+        botLabel.text = "Bottom crop: ${botSeek.progress}%"
+
+        fun apply() {
+            topLabel.text = "Top crop: ${topSeek.progress}%"
+            botLabel.text = "Bottom crop: ${botSeek.progress}%"
+            CropPrefs.setTopPct(this, topSeek.progress)
+            CropPrefs.setBottomPct(this, botSeek.progress)
+            // Live-update the running compositor, if any.
+            AaVideoBridge.pipeline?.setCrop(topSeek.progress / 100f, botSeek.progress / 100f)
+        }
+        val listener = object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) = apply()
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+        }
+        topSeek.setOnSeekBarChangeListener(listener)
+        botSeek.setOnSeekBarChangeListener(listener)
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Android Auto crop")
+            .setView(view)
+            .setPositiveButton("Done", null)
+            .show()
     }
 
     override fun onDestroy() {

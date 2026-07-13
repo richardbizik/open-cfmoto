@@ -23,8 +23,19 @@ enum class AaResolution(val w: Int, val h: Int) {
     PORTRAIT_1080x1920(1080, 1920),
 }
 
-/** The Android Auto video config a dash should request: orientation/size + panel density. */
-data class AaVideoSpec(val resolution: AaResolution, val dpi: Int) {
+/** The Android Auto video config a dash should request: orientation/size + panel density.
+ *  [cropTop]/[cropBottom]/[cropLeft]/[cropRight] are fractions (0..1) of the AA frame to trim from each
+ *  edge before it's letterboxed into the bike canvas — used on a touchless dash to drop non-interactive
+ *  chrome (e.g. the AA bottom app/taskbar, which you can't tap anyway) so the map scales up to fill more
+ *  of the screen. 0 = keep the full frame. */
+data class AaVideoSpec(
+    val resolution: AaResolution,
+    val dpi: Int,
+    val cropTop: Float = 0f,
+    val cropBottom: Float = 0f,
+    val cropLeft: Float = 0f,
+    val cropRight: Float = 0f,
+) {
     val width: Int get() = resolution.w
     val height: Int get() = resolution.h
 }
@@ -165,8 +176,12 @@ object Cfdl26Profile : BikeProfile {
     override val advertisedSupportFunction = 128
 
     /** The 1000 MT-X's 8" panel is a tall PORTRAIT screen (requests ~800x951). Ask AA for portrait
-     *  720x1280 at the panel's advertised 240 dpi; the compositor letterboxes it into the canvas. */
-    override val aaVideo = AaVideoSpec(AaResolution.PORTRAIT_720x1280, dpi = 240)
+     *  720x1280 at the panel's advertised 240 dpi; the compositor letterboxes it into the canvas.
+     *  The dash has no usable input (see docs/01 §7.5), so the AA bottom bar (app switcher + the
+     *  Spotify/weather widget) is dead space — crop it off so the navigation map fills more of the
+     *  screen (and, as a bonus, the map then scales wider, shrinking the side letterbox bars).
+     *  cropBottom is a starting value; tune against a photo of the dash. */
+    override val aaVideo = AaVideoSpec(AaResolution.PORTRAIT_720x1280, dpi = 240, cropBottom = 0.25f)
 
     /** Known CFDL26 / 1000 MT-X QR modelId (from the bike's pairing QR). */
     override fun matchesModelId(modelId: String): Boolean = modelId.trim() == "37426"

@@ -155,9 +155,17 @@ class VideoPipeline(
         val src = BikeProfileHolder.active.aaVideo
         val surf = inputSurface
         if (surf != null) {
-            aaCompositor?.setOutput(surf, w, h, src.width, src.height)
+            // User crop override (settings dialog) wins over the profile default; see CropPrefs.
+            val topF = CropPrefs.topFraction(context, src.cropTop)
+            val botF = CropPrefs.bottomFraction(context, src.cropBottom)
+            aaCompositor?.setOutput(surf, w, h, src.width, src.height, src.cropLeft, topF, src.cropRight, botF)
             log("[VIDEO] bike canvas ${w}x$h configured; AA source ${src.width}x${src.height} → letterboxed")
         }
+    }
+
+    /** Live crop update from the settings dialog (compositor mode only). */
+    fun setCrop(top: Float, bottom: Float) {
+        aaCompositor?.setCrop(0f, top, 0f, bottom)
     }
 
     /** Full-screen mirror: capture the real device display into the encoder surface. */

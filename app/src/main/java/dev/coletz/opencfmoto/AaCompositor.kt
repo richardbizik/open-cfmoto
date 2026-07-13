@@ -65,19 +65,36 @@ class AaCompositor(private val log: (String) -> Unit) {
     @Volatile private var vpW = 0
     @Volatile private var vpH = 0
 
+    // Fraction of the AA source to trim from each edge before letterboxing (0 = keep full).
+    // Used to drop non-interactive chrome (e.g. the CFDL26 has no touch, so the AA bottom app/taskbar
+    // is dead space) so the useful area — the map — scales up to fill more of the dash.
+    @Volatile private var trimL = 0f
+    @Volatile private var trimT = 0f
+    @Volatile private var trimR = 0f
+    @Volatile private var trimB = 0f
+
     private val texMatrix = FloatArray(16)
 
-    // Full-screen quad (triangle strip): pos.xy + tex.uv interleaved.
+    // Full-screen quad (triangle strip): pos.xy + tex.uv interleaved. UVs select the kept sub-rect of
+    // the source (rewritten by [updateQuad] when a crop is set). v=1 is the visual TOP of the AA frame.
     private val quad: FloatBuffer = ByteBuffer
-        .allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(floatArrayOf(
-                -1f, -1f, 0f, 0f,
-                 1f, -1f, 1f, 0f,
-                -1f,  1f, 0f, 1f,
-                 1f,  1f, 1f, 1f,
-            ))
-            position(0)
-        }
+        .allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+    init { updateQuad() }
+
+    /** Rewrite the quad UVs to sample only the kept (un-trimmed) sub-rectangle of the source. */
+    private fun updateQuad() {
+        val uLo = trimL; val uHi = 1f - trimR
+        val vLo = trimB; val vHi = 1f - trimT   // v: visual-bottom=0 .. visual-top=1
+        quad.clear()
+        quad.put(floatArrayOf(
+            -1f, -1f, uLo, vLo,
+             1f, -1f, uHi, vLo,
+            -1f,  1f, uLo, vHi,
+             1f,  1f, uHi, vHi,
+        ))
+        quad.position(0)
+    }
 
     fun start() {
         val latch = java.util.concurrent.CountDownLatch(1)
@@ -98,8 +115,15 @@ class AaCompositor(private val log: (String) -> Unit) {
         latch.await()
     }
 
-    /** Point the compositor at the encoder's input surface, sized to the bike canvas. */
-    fun setOutput(encoderSurface: Surface, cw: Int, ch: Int, sw: Int, sh: Int) {
+    /**
+     * Point the compositor at the encoder's input surface, sized to the bike canvas.
+     * [tl]/[tt]/[tr]/[tb] trim fractions (0..1) crop the source's left/top/right/bottom before
+     * letterboxing — used to drop dead chrome on a touchless dash so the map fills more of the screen.
+     */
+    fun setOutput(
+        encoderSurface: Surface, cw: Int, ch: Int, sw: Int, sh: Int,
+        tl: Float = 0f, tt: Float = 0f, tr: Float = 0f, tb: Float = 0f,
+    ) {
         handler.post {
             try {
                 if (windowSurface != EGL14.EGL_NO_SURFACE) {
@@ -109,18 +133,38 @@ class AaCompositor(private val log: (String) -> Unit) {
                 val attrs = intArrayOf(EGL14.EGL_NONE)
                 windowSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, encoderSurface, attrs, 0)
                 canvasW = cw; canvasH = ch; srcW = sw; srcH = sh
+                trimL = tl; trimT = tt; trimR = tr; trimB = tb
+                updateQuad()
                 computeViewport()
-                log("[COMPOSITOR] output set canvas=${cw}x$ch src=${sw}x$sh → letterbox rect=${vpW}x$vpH @($vpX,$vpY)")
+                val crop = if (tl == 0f && tt == 0f && tr == 0f && tb == 0f) "none"
+                    else "L=$tl T=$tt R=$tr B=$tb"
+                log("[COMPOSITOR] output set canvas=${cw}x$ch src=${sw}x$sh crop=$crop → " +
+                    "letterbox rect=${vpW}x$vpH @($vpX,$vpY)")
             } catch (e: Exception) {
                 log("[COMPOSITOR] setOutput failed: $e")
             }
         }
     }
 
-    /** Fit src aspect inside the canvas, centered (letterbox). */
+    /** Live-update the crop (from the settings dialog) without restarting the session — the change
+     *  shows on the next composited frame. No-op until [setOutput] has established a canvas. */
+    fun setCrop(tl: Float, tt: Float, tr: Float, tb: Float) {
+        handler.post {
+            trimL = tl; trimT = tt; trimR = tr; trimB = tb
+            updateQuad()
+            computeViewport()
+            log("[COMPOSITOR] crop → L=$tl T=$tt R=$tr B=$tb, letterbox rect=${vpW}x$vpH @($vpX,$vpY)")
+        }
+    }
+
+    /** Fit the (cropped) src aspect inside the canvas, centered (letterbox). */
     private fun computeViewport() {
         if (canvasW == 0 || canvasH == 0 || srcW == 0 || srcH == 0) return
-        val srcAspect = srcW.toFloat() / srcH
+        // Effective source dims after cropping — the letterbox must preserve the CROPPED aspect.
+        val cropW = srcW * (1f - trimL - trimR)
+        val cropH = srcH * (1f - trimT - trimB)
+        if (cropW <= 0f || cropH <= 0f) return
+        val srcAspect = cropW / cropH
         val canvasAspect = canvasW.toFloat() / canvasH
         if (srcAspect < canvasAspect) {
             // source narrower than canvas → fit height, black bars left/right
